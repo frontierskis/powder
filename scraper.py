@@ -602,18 +602,18 @@ def fetch_rendered(url, wait_selector=None, wait_js=None, timeout_ms=45000):
             try:  # a bot-check page ("verifying your request") often clears itself in a few seconds
                 page.wait_for_function(
                     "() => !/please wait while your request is being verified|one moment, please/i"
-                    ".test(document.body ? document.body.innerText : '')", timeout=20000)
+                    ".test(document.body ? document.body.innerText : '')", timeout=40000)
                 page.wait_for_load_state("networkidle", timeout=15000)
             except Exception:
                 pass
             try:
                 if wait_js:
-                    page.wait_for_function(wait_js, timeout=20000)
+                    page.wait_for_function(wait_js, timeout=40000)
                 elif wait_selector:
                     page.wait_for_function(
                         "sel => { const e = document.querySelector(sel); "
                         "return e && e.textContent.trim() !== ''; }",
-                        arg=wait_selector, timeout=20000)
+                        arg=wait_selector, timeout=40000)
             except Exception as e:  # numbers never appeared: keep the page for diagnosis
                 if "Timeout" not in type(e).__name__:
                     raise
