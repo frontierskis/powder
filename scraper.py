@@ -16,7 +16,7 @@ import json
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from types import SimpleNamespace
@@ -25,6 +25,9 @@ import requests
 from bs4 import BeautifulSoup
 
 TZ = ZoneInfo("America/Edmonton")
+# Alberta Time is UTC-6 all year from 1 Nov 2026. A fixed offset is used for the
+# display time so it matches the workflow and never depends on the runner's tz database.
+LOCAL = timezone(timedelta(hours=-6))
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"),
@@ -720,7 +723,11 @@ def load_previous(path):
 
 def main(out_path="snow.json"):
     now = datetime.now(timezone.utc)
-    out = {"updated": now.isoformat(timespec="seconds"), "resorts": [], "web_only": []}
+    local = now.astimezone(LOCAL)
+    out = {"updated": now.isoformat(timespec="seconds"),
+           # Ready-to-show local time for the displays, e.g. "Dec 1, 5:13 AM"
+           "updated_local": f"{local:%b} {local.day}, {local.hour % 12 or 12}:{local:%M} {local:%p}",
+           "resorts": [], "web_only": []}
     prev, prev_updated = load_previous(out_path)
     prefetch_model(RESORTS)
     for r in RESORTS:
