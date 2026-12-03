@@ -35,6 +35,9 @@ HEADERS = {
     "Accept-Language": "en-CA,en;q=0.9",
 }
 TIMEOUT = 20
+BOT_CHECK_WAIT_MS = 45000   # how long the browser waits for a "verifying your request" page to clear
+RETRY_ROUNDS = 2            # blocked resorts are tried again this many times after the first pass
+RETRY_PAUSE_S = 90          # pause before each retry round
 NOTES = {}  # resort name -> why the resort scrape failed (written into snow.json)
 
 
@@ -97,6 +100,8 @@ RESORTS = [
     # Castle's report is a table: "Fresh Snow (24 hrs)" and "Last 7 days".
     {"name": "Castle",        "lat": 49.3167, "lon": -114.4167,
      "url": "https://www.skicastle.ca/snowreport/",
+     # the site shows a bot check first, so load it in the browser and wait for the report table
+     "render_wait_js": r"""() => /fresh snow \(24 hrs\)/i.test(document.body ? document.body.innerText : '')""",
      "extract": lambda r: (extract_table_value(r, "Fresh Snow (24 hrs)"),
                            extract_table_value(r, "Last 7 days")),
      "season": lambda r: extract_table_value(r, "Total Snowfall this season")},
@@ -602,18 +607,18 @@ def fetch_rendered(url, wait_selector=None, wait_js=None, timeout_ms=45000):
             try:  # a bot-check page ("verifying your request") often clears itself in a few seconds
                 page.wait_for_function(
                     "() => !/please wait while your request is being verified|one moment, please/i"
-                    ".test(document.body ? document.body.innerText : '')", timeout=40000)
+                    ".test(document.body ? document.body.innerText : '')", timeout=BOT_CHECK_WAIT_MS)
                 page.wait_for_load_state("networkidle", timeout=15000)
             except Exception:
                 pass
             try:
                 if wait_js:
-                    page.wait_for_function(wait_js, timeout=40000)
+                    page.wait_for_function(wait_js, timeout=20000)
                 elif wait_selector:
                     page.wait_for_function(
                         "sel => { const e = document.querySelector(sel); "
                         "return e && e.textContent.trim() !== ''; }",
-                        arg=wait_selector, timeout=40000)
+                        arg=wait_selector, timeout=20000)
             except Exception as e:  # numbers never appeared: keep the page for diagnosis
                 if "Timeout" not in type(e).__name__:
                     raise
@@ -730,8 +735,20 @@ def main(out_path="snow.json"):
            "resorts": [], "web_only": []}
     prev, prev_updated = load_previous(out_path)
     prefetch_model(RESORTS)
+    results = {r["name"]: get_resort(r) for r in RESORTS}
+    for rnd in range(RETRY_ROUNDS):   # a blocked page often lets a later try through
+        blocked = [r for r in RESORTS if r["url"] and results[r["name"]][2] != "resort"]
+        if not blocked:
+            break
+        print(f"Retry round {rnd + 1}: {', '.join(r['name'] for r in blocked)} (waiting {RETRY_PAUSE_S}s)",
+              file=sys.stderr)
+        time.sleep(RETRY_PAUSE_S)
+        for r in blocked:
+            NOTES.pop(r["name"], None)
+            SEASON_NOTES.pop(r["name"], None)
+            results[r["name"]] = get_resort(r)
     for r in RESORTS:
-        cm24, week, src = get_resort(r)
+        cm24, week, src = results[r["name"]]
         entry = {"name": r["name"], "cm": cm24, "week": week, "src": src}
         if NOTES.get(r["name"]):
             entry["note"] = NOTES[r["name"]]
