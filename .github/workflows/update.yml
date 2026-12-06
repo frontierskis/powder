@@ -1,21 +1,37 @@
 name: Update snow data
 
 # Two scrapes a day: 7:00 am and 6:00 pm Alberta Time (UTC-6 all year from 1 Nov 2026).
-# GitHub starts scheduled jobs late by a variable amount, so each job is queued early
-# (5:23 am and 4:43 pm), installs everything, then waits until the target time.
+#
+# MAIN TRIGGER: cron-job.org sends a "dispatch" request at 6:55 am and 5:55 pm Alberta Time
+# (12:55 and 23:55 UTC) with the input timed=true. The job installs everything, waits until
+# exactly 7:00 am / 6:00 pm, then scrapes.
+#
+# BACKUP TRIGGER: GitHub's own schedule, set for 7:30 am and 6:30 pm. GitHub often starts
+# scheduled jobs hours late, so this is only a safety net. If cron-job.org already did that
+# slot's scrape, the gate skips it in about 10 seconds. If cron-job.org failed, the backup
+# scrapes late rather than not at all.
 #
 # Slots: the morning slot (target 7:00) covers 4:00 am - 3:00 pm and the evening slot
-# (target 18:00) covers 3:00 pm - 4:00 am. A run scrapes only if that slot's target
-# has not been scraped yet. A late run scrapes straight away. Anything else is skipped,
-# so there are no extra daytime scrapes. Manual runs always scrape.
+# (target 18:00) covers 3:00 pm - 4:00 am. A run scrapes only if that slot's target has not
+# been scraped yet. Clicking "Run workflow" by hand (timed left off) always scrapes at once.
 on:
   schedule:
-    - cron: "23 11 * * *"   # queued 5:23 am Alberta Time; waits until 7:00 am
-    - cron: "43 22 * * *"   # queued 4:43 pm Alberta Time; waits until 6:00 pm
-  workflow_dispatch:          # lets you run it by hand from the Actions tab
+    - cron: "30 13 * * *"   # backup: 7:30 am Alberta Time
+    - cron: "30 0 * * *"    # backup: 6:30 pm Alberta Time
+  workflow_dispatch:          # cron-job.org calls this; you can also run it by hand
+    inputs:
+      timed:
+        description: "true = behave like a scheduled run (wait for 7:00 / 6:00, skip if done)"
+        required: false
+        default: "false"
 
 permissions:
   contents: write
+
+# Never run two scrapes at the same time (two pushes to snow.json would clash).
+concurrency:
+  group: snow-scrape
+  cancel-in-progress: false
 
 jobs:
   scrape:
@@ -27,6 +43,7 @@ jobs:
         id: gate
         env:
           EVENT: ${{ github.event_name }}
+          TIMED: ${{ github.event.inputs.timed }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import datetime as dt, json, os, sys
@@ -51,11 +68,13 @@ jobs:
           except Exception:
               pass
 
-          manual = os.environ.get("EVENT") == "workflow_dispatch"
+          timed = os.environ.get("TIMED") == "true"
+          manual = os.environ.get("EVENT") == "workflow_dispatch" and not timed
           run = manual or not done
-          print(f"now={now:%H:%M}Z target={target:%d %H:%M}Z done={done} manual={manual} -> run={run}", file=sys.stderr)
+          print(f"now={now:%H:%M}Z target={target:%d %H:%M}Z done={done} timed={timed} manual={manual} -> run={run}", file=sys.stderr)
           print("run=" + str(run).lower())
           print("target=" + target.isoformat())
+          print("wait=" + str(not manual).lower())
           PY
 
       - uses: actions/setup-python@v6
@@ -71,7 +90,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Wait for 7:00 am / 6:00 pm
-        if: steps.gate.outputs.run == 'true' && github.event_name == 'schedule'
+        if: steps.gate.outputs.run == 'true' && steps.gate.outputs.wait == 'true'
         env:
           TARGET: ${{ steps.gate.outputs.target }}
         run: |
